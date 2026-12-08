@@ -130,7 +130,7 @@ with gr.Blocks(title="Play Chesster") as demo:
                 as_white = gr.Button("New game as White")
                 as_black = gr.Button("New game as Black")
             pgn = gr.Textbox(label="Moves (PGN)", interactive=False, lines=4)
-    gr.Markdown("Source, downloads and how it was trained and tested: [model page](https://huggingface.co/JoshChomps/chesster) and [GitHub](https://github.com/JoshChomps/chesster-engine).")
+    gr.Markdown("Source, downloads and how it was trained and tested: [model page](https://huggingface.co/JoshChomps/chesster) and [GitHub](https://github.com/JoshChomps/chesster-engine-public).")
 
     outs = [state, board_html, note, pgn]
     go.click(play, [move, state, seconds], outs + [move])

@@ -24,7 +24,7 @@ Try it in the browser: [Play Chesster](https://huggingface.co/spaces/JoshChomps/
 | `chesster-1.0.0-windows-x86-64-v3.exe` | engine for Windows with AVX2, net built in |
 | `chesster-1.0.0-linux-x86-64` | engine for Linux, any 64-bit x86 CPU (uses AVX2 when present), net built in |
 
-The source, builds for other systems and the training code are on [GitHub](https://github.com/JoshChomps/chesster-engine).
+The source, builds for other systems and the training code are on [GitHub](https://github.com/JoshChomps/chesster-engine-public).
 
 ## The net
 
