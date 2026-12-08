@@ -13,8 +13,21 @@ Chesster 1.0.0: the first public release.
 
 Known issues, kept so that this build is exactly the one that was measured; fixed in the development engine and due in the
 next release once games confirm it:
-- Mate scores in the hash table are not adjusted for distance from the root, so a reported mate length can be off.
-- A null move counts toward the 50-move rule, so a position at halfmove 99 can be scored as a draw one ply early.
+- Mate scores are never taken from the hash table (they are stored without adjusting for distance from the root, so the
+  search ignores them). Reported mate lengths are right; mates are only found more slowly, because they are searched again.
+- A null move counts toward the 50-move rule, so a position at halfmove 99 can be scored as a draw one ply early. For the
+  same reason a repetition can be counted across a null move.
 - With nets that have castling / en passant inputs (not the built-in net), a null move leaves the en passant input stale.
 
 Also attached: `chesster-run5d.chnet`, the net on its own, for training experiments.
+
+## Since 1.0.0 (on `main`, not in the 1.0.0 executables)
+
+None of these changes the search: `bench` still prints 886815 nodes.
+- A net file whose layer sizes do not fit together is refused when it loads. Such files used to crash the engine, give
+  wrong evaluations without a warning, or write past a buffer.
+- An illegal move in `position ... moves` now rejects the whole position (`info string`, then `bestmove 0000`), as a bad
+  FEN does. The engine used to search the position before the bad move, so it could answer for the wrong side.
+- `Hash` is held to its advertised range (1 to 4096 MB); a larger value used to crash the engine.
+- `setoption name EvalFile` reads the file again, so a net re-exported under the same name is picked up without a restart.
+- `chesster bench` times only the searches, so its nodes per second read about 20% higher than in 1.0.0.

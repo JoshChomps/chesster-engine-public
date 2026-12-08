@@ -195,6 +195,9 @@ impl Net {
         for _ in 0..n {
             let (kind, inp, out, group, act_bits) = (r.u32()?, r.u32()? as usize, r.u32()? as usize, r.u32()? as usize, r.u32()?);
             let unsigned = v2 && r.u32()? == 1;
+            if kind == 1 && group == 0 {
+                return Err(format!("{path}: ternary layer with group 0"));
+            }
             let w = if kind == 1 {
                 let q = r.i8s(out * inp)?;
                 let scale = r.f32s(out * (inp / group))?;
@@ -207,6 +210,10 @@ impl Net {
         if r.i != d.len() {
             return Err(format!("{path}: {} trailing bytes", d.len() - r.i));
         }
+        if h0 == 0 {
+            return Err(format!("{path}: first layer has no outputs"));
+        }
+        check_layers(&layers, h0, 1).map_err(|e| format!("{path}: {e}"))?;
         let mut net = Net::from_parts(h0, &w0, &b0, layers, has_avx2());
         net.kmap = kmap;
         net.pieces = pieces;
@@ -571,6 +578,39 @@ impl Net {
         }
         if use_a_as_src { sc.a[0] } else { sc.b[0] }
     }
+}
+
+/// Checks the layer shapes a net file declares before any of them is used: each layer reads what the one before it wrote
+/// (the first reads `first_in` values), the last writes `last_out`, and ternary layers have whole groups and 1-8 bit
+/// activations. The evaluation (and its unchecked AVX2 kernels) relies on all of this; a file that breaks it was a crash, a
+/// silently wrong value or an out-of-bounds write.
+pub fn check_layers(layers: &[Layer], first_in: usize, last_out: usize) -> Result<(), String> {
+    let mut width = first_in;
+    for (i, l) in layers.iter().enumerate() {
+        let n = i + 1;
+        if l.inp != width {
+            return Err(format!("layer {n} reads {} values but the layer before it writes {width}", l.inp));
+        }
+        if l.out == 0 {
+            return Err(format!("layer {n} has no outputs"));
+        }
+        if l.act_bits > 8 {
+            return Err(format!("layer {n}: {}-bit activations (at most 8)", l.act_bits));
+        }
+        if let Weights::Ternary { group, .. } = &l.w {
+            if *group == 0 || l.inp % group != 0 {
+                return Err(format!("layer {n}: {} inputs do not split into groups of {group}", l.inp));
+            }
+            if l.act_bits == 0 {
+                return Err(format!("layer {n}: ternary layer without activation quantisation"));
+            }
+        }
+        width = l.out;
+    }
+    if layers.is_empty() || width != last_out {
+        return Err(format!("the last layer writes {width} values (expected {last_out})"));
+    }
+    Ok(())
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -1010,6 +1050,50 @@ pub(crate) mod tests {
         let l1 = Layer { inp: h0, out: 16, act_bits: 8, unsigned, w: Weights::Ternary { q, scale, group: 16 }, b: (0..16).map(|_| rnd()).collect() };
         let head = Layer { inp: 16, out: 1, act_bits: 0, unsigned: false, w: Weights::Fp((0..16).map(|_| rnd()).collect()), b: vec![0.1] };
         Net::from_parts(h0, &w0, &b0, vec![l1, head], false)
+    }
+
+    /// A CHSTNET1 file with the given first-layer width and (kind, inputs, outputs, group, act_bits) layers, sizes consistent.
+    fn net_file(h0: usize, layers: &[(u32, usize, usize, usize, u32)]) -> Vec<u8> {
+        let mut b = b"CHSTNET1".to_vec();
+        b.extend((layers.len() as u32).to_le_bytes());
+        b.extend((h0 as u32).to_le_bytes());
+        let f32s = |b: &mut Vec<u8>, n: usize, v: f32| (0..n).for_each(|_| b.extend(v.to_le_bytes()));
+        f32s(&mut b, INPUTS * h0 + h0, 0.01);
+        for &(kind, inp, out, group, bits) in layers {
+            for v in [kind, inp as u32, out as u32, group as u32, bits] {
+                b.extend(v.to_le_bytes());
+            }
+            if kind == 1 {
+                b.extend(std::iter::repeat(1u8).take(inp * out));
+                f32s(&mut b, out * if group > 0 { inp / group } else { 0 }, 0.5);
+            } else {
+                f32s(&mut b, inp * out, 0.01);
+            }
+            f32s(&mut b, out, 0.0);
+        }
+        b
+    }
+
+    /// Net files whose layer shapes do not fit together are refused at load (they used to crash, give wrong values, or write
+    /// past a buffer in the AVX2 kernels).
+    #[test]
+    fn malformed_net_files_are_rejected() {
+        assert!(Net::from_bytes(&net_file(64, &[(1, 64, 32, 64, 8), (0, 32, 1, 0, 0)]), "ok").is_ok());
+        for (name, h0, layers) in [
+            ("no hidden units", 0, vec![(0, 0, 1, 0, 0)]),
+            ("group 0", 64, vec![(1, 64, 32, 0, 8), (0, 32, 1, 0, 0)]),
+            ("ternary without activation bits", 64, vec![(1, 64, 32, 64, 0), (0, 32, 1, 0, 0)]),
+            ("inputs not whole groups", 64, vec![(1, 64, 32, 48, 8), (0, 32, 1, 0, 0)]),
+            ("chain mismatch", 64, vec![(1, 64, 32, 64, 8), (0, 16, 1, 0, 0)]),
+            ("wider layer then narrower reader", 32, vec![(0, 32, 512, 0, 0), (1, 64, 1, 64, 8)]),
+            ("no output", 64, vec![(1, 64, 32, 64, 8), (0, 32, 0, 0, 0)]),
+            ("two outputs", 64, vec![(1, 64, 32, 64, 8), (0, 32, 2, 0, 0)]),
+            ("no layers", 64, vec![]),
+            ("16-bit activations", 64, vec![(1, 64, 32, 64, 16), (0, 32, 1, 0, 0)]),
+        ] {
+            assert!(Net::from_bytes(&net_file(h0, &layers), name).is_err(), "accepted: {name}");
+        }
+        assert!(Net::load(DEFAULT_NET_NAME).is_ok());
     }
 
     /// The AVX2 ternary kernel must give exactly the scalar result (same integer group sums; floats may differ in order only).

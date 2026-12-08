@@ -33,16 +33,18 @@ fn think_ms(tok: &[&str], white: bool, tm: bool) -> Option<(u64, Option<u64>)> {
 }
 
 pub fn load(path: &str, hash_mb: usize, off: &str) -> Result<Searcher<'static>, String> {
-    // The net lives for the rest of the process; leaking it gives the searcher a 'static borrow.
     // Each distinct net is loaded once and lives for the rest of the process (the searcher borrows it as 'static), so a
-    // new Hash size or a switch back to an earlier net reuses it instead of leaking another copy.
-    static NETS: std::sync::Mutex<Vec<(String, &'static Net)>> = std::sync::Mutex::new(Vec::new());
+    // new Hash size or a switch back to an earlier net reuses it instead of leaking another copy. The file's modification
+    // time is part of the key, so a net re-exported under the same name is read again.
+    type Key = (String, Option<std::time::SystemTime>);
+    static NETS: std::sync::Mutex<Vec<(Key, &'static Net)>> = std::sync::Mutex::new(Vec::new());
+    let key: Key = (path.to_string(), std::fs::metadata(path).and_then(|m| m.modified()).ok());
     let mut nets = NETS.lock().unwrap_or_else(|e| e.into_inner());
-    let net: &'static Net = match nets.iter().find(|(p, _)| p == path) {
+    let net: &'static Net = match nets.iter().find(|(k, _)| *k == key) {
         Some(&(_, n)) => n,
         None => {
             let n: &'static Net = Box::leak(Box::new(Net::load(path)?));
-            nets.push((path.to_string(), n));
+            nets.push((key, n));
             n
         }
     };
@@ -92,7 +94,7 @@ pub fn load(path: &str, hash_mb: usize, off: &str) -> Result<Searcher<'static>, 
 
 pub fn run(args: &[String]) {
     let mut net_path = flag(args, "--net").unwrap_or_else(|| crate::net::DEFAULT_NET_NAME.to_string());
-    let mut hash_mb: usize = flag(args, "--hash").and_then(|v| v.parse().ok()).unwrap_or(64);
+    let mut hash_mb: usize = flag(args, "--hash").and_then(|v| v.parse::<usize>().ok()).map_or(64, |v| v.clamp(1, 4096));
     let off = flag(args, "--off").unwrap_or_default(); // ablation: search features to disable
     let mut loaded: Option<(String, usize, Searcher<'static>)> = None;
     let mut pos = Position::startpos();
@@ -115,8 +117,9 @@ pub fn run(args: &[String]) {
                 let value = tok.iter().position(|t| *t == "value").map(|i| tok[i + 1..].join(" ")).unwrap_or_default();
                 if name.eq_ignore_ascii_case("EvalFile") {
                     net_path = if value.trim().is_empty() { crate::net::DEFAULT_NET_NAME.to_string() } else { value };
+                    loaded = None; // load again at the next isready / go, even for the same name (the file may be new)
                 } else if name.eq_ignore_ascii_case("Hash") {
-                    hash_mb = value.parse().unwrap_or(hash_mb);
+                    hash_mb = value.parse::<usize>().map_or(hash_mb, |v| v.clamp(1, 4096)); // as advertised
                 }
             }
             Some("isready") | Some("go") => {
@@ -183,7 +186,10 @@ pub fn run(args: &[String]) {
                             pos = pos.make(m);
                         }
                         None => {
-                            println!("info string illegal move in position command: {mv}");
+                            // Searching the position before the bad move would answer for the wrong side or the wrong
+                            // position; refuse it as a bad FEN is refused (`go` answers bestmove 0000).
+                            println!("info string illegal move in position command: {mv} (position ignored)");
+                            bad_pos = true;
                             break;
                         }
                     }

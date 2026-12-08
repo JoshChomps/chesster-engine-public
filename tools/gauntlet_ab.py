@@ -51,8 +51,8 @@ def main():
     n = len(diffs)
     md = sum(diffs) / n
     # The two games of a colour-reversed opening pair share the opening, so they are not independent: the standard error
-    # treats each pair (opponent, opening, occurrence) as one cluster. On the gauntlets so far it differs from the per-game
-    # figure by 1-4% (LOG 51).
+    # treats each pair (opponent, opening, occurrence) as one cluster. On the 13 gauntlets so far it was 0.89 to 1.04 times
+    # the per-game figure, within 4% on the large runs.
     clusters = {}
     for k, x in zip(keys, diffs):
         c = (k[0], k[1], k[3])
