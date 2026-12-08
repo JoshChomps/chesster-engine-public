@@ -1,0 +1,36 @@
+name: CI
+on: [push, pull_request]
+
+jobs:
+  engine:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release
+      - run: cargo test --release
+      - run: target/release/chesster perft-suite
+      - name: bench signature (the search must not change by accident)
+        shell: bash
+        run: |
+          out=$(target/release/chesster bench | tail -1)
+          echo "$out"
+          test "$(echo "$out" | cut -d' ' -f1)" = 886815
+
+  training:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install -r training/requirements.txt
+      - run: cargo build --release
+      - run: cargo build --release --manifest-path training/binpack-dump/Cargo.toml
+      - run: cd training && python -m pytest -q tests
+      - run: python training/tests/test_rust_net.py

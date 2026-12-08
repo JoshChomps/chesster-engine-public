@@ -1,0 +1,6 @@
+torch>=2.1
+numpy>=1.24
+python-chess>=1.10
+datasets>=2.14
+zstandard>=0.21   # only for .pgn.zst game files (chesster/games_data.py)
+pytest>=7

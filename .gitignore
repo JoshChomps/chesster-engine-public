@@ -1,0 +1,13 @@
+/target*/
+training/binpack-dump/target/
+__pycache__/
+*.pyc
+/results/
+/data/
+/out/
+training/data/
+training/out/
+*.pt
+*.ckpt
+.pytest_cache/
+hf/space/engine/

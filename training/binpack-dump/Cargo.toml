@@ -1,0 +1,13 @@
+[package]
+name = "binpack-dump"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+description = "Dumps Stockfish .binpack training data as text rows for chesster/binpack_data.py. Separate from the engine: it links the GPL-3.0 sfbinpack crate."
+
+[dependencies]
+sfbinpack = "0.6.5"
+crc32fast = "1"
+
+[profile.release]
+opt-level = 3

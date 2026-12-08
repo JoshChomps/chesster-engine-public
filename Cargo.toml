@@ -1,0 +1,17 @@
+[package]
+name = "chesster"
+version = "1.0.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/JoshChomps/chesster-engine"
+description = "Chesster: a UCI chess engine with a small neural-network evaluation and alpha-beta search"
+
+[[bin]]
+name = "chesster"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
