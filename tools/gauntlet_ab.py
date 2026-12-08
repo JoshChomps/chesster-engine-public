@@ -1,5 +1,6 @@
 """Reads an A/B gauntlet (tools/gauntlet_ab.sh): each side's score per Stockfish level, and the difference A - B with a
-standard error from games paired by (opponent, opening, colour). Applies the adoption rule in docs/TESTING.md.
+standard error from games paired by (opponent, opening, colour),
+clustered by colour-reversed opening pair. Applies the adoption rule in docs/TESTING.md.
 
     python tools/gauntlet_ab.py results/NAME
 """
@@ -49,11 +50,19 @@ def main():
     diffs = [a[k] - b[k] for k in keys]
     n = len(diffs)
     md = sum(diffs) / n
-    se = math.sqrt(sum((x - md) ** 2 for x in diffs) / (n - 1) / n) if n > 1 else float("inf")
+    # The two games of a colour-reversed opening pair share the opening, so they are not independent: the standard error
+    # treats each pair (opponent, opening, occurrence) as one cluster. On the gauntlets so far it differs from the per-game
+    # figure by 1-4% (LOG 51).
+    clusters = {}
+    for k, x in zip(keys, diffs):
+        c = (k[0], k[1], k[3])
+        clusters[c] = clusters.get(c, 0.0) + x - md
+    m = len(clusters)
+    se = math.sqrt(sum(v * v for v in clusters.values()) * m / (m - 1)) / n if m > 1 else float("inf")
     # Elo of the difference, read at the control's mean score.
     delo = elo(min(max(mb + md, 1e-6), 1 - 1e-6)) - elo(mb)
     print(f"A {100 * ma:.1f}% ({elo(ma):+.0f} vs the field), B {100 * mb:.1f}% ({elo(mb):+.0f})")
-    print(f"paired games {n}: A - B = {100 * md:+.2f} points +/- {100 * se:.2f} (1 SE), about {delo:+.0f} Elo")
+    print(f"paired games {n} ({m} opening pairs): A - B = {100 * md:+.2f} points +/- {100 * se:.2f} (1 SE), about {delo:+.0f} Elo")
     bound = 1.645 * se
     if n < 0.9 * min(len(sa), len(sb)):
         print("note: fewer than 90% of games paired; check that both sides used the same SRAND and book")

@@ -61,8 +61,9 @@ def board_of(idx, x):
         plane, sq = divmod(int(f), 64)
         b.set_piece_at(sq, chess.Piece(plane % 6 + 1, chess.WHITE if plane < 6 else chess.BLACK))
     rights = ""
-    for bit, (ch, sq_k, sq_r) in enumerate((("K", 4, 7), ("Q", 4, 0), ("k", 60, 63), ("q", 60, 56))):
-        if x >> bit & 1 and b.piece_type_at(sq_k) == chess.KING and b.piece_type_at(sq_r) == chess.ROOK:
+    for bit, (ch, col, sq_k, sq_r) in enumerate((("K", chess.WHITE, 4, 7), ("Q", chess.WHITE, 4, 0),
+                                                 ("k", chess.BLACK, 60, 63), ("q", chess.BLACK, 60, 56))):
+        if x >> bit & 1 and b.piece_at(sq_k) == chess.Piece(chess.KING, col) and b.piece_at(sq_r) == chess.Piece(chess.ROOK, col):
             rights += ch
     b.set_castling_fen(rights or "-")
     if x >> 4:
@@ -127,7 +128,13 @@ class Stream:
         def fetch(k):
             gi, g, _ = plan[k]
             box = {}
-            th = threading.Thread(target=lambda: box.update(rows=self._load(g, ep, seed, gi)), daemon=True)
+
+            def run():
+                try:
+                    box["rows"] = self._load(g, ep, seed, gi)
+                except BaseException as e:  # re-raised on the main thread below (was an opaque KeyError: 'rows')
+                    box["err"] = e
+            th = threading.Thread(target=run, daemon=True)
             th.start()
             return th, box
         if plan:
@@ -135,6 +142,8 @@ class Stream:
         for k, (gi, g, skip) in enumerate(plan):
             th, box = pending
             th.join()
+            if "err" in box:
+                raise RuntimeError(f"loading shard group {plan[k][0]} failed") from box["err"]
             rows = box["rows"]
             pending = fetch(k + 1) if k + 1 < len(plan) else None
             t = to_tensors(rows[: len(rows) // self.bs * self.bs], self.scale, dev)

@@ -12,7 +12,8 @@ openings, at the same time. They never play each other.
 - **Openings:** the UHO Lichess book (`UHO_Lichess_4852_v1.epd`), random order from a fixed seed. Each opening is
   played with both colours.
 - **Pairing:** every A game has a B twin with the same opponent, opening and colour. The test statistic is the mean
-  difference of those pairs, which removes most of the luck of the openings.
+  difference of those pairs, which removes most of the luck of the openings. Its standard error treats the two games of
+  a colour-reversed opening as one cluster (they share the opening, so they are not independent).
 - **Decision, written down before the test:** adopt if A − B is above 1.645 standard errors (one-sided 95%). If it is
   positive but below that bound, run one declared extension of the same size and judge on all games. Otherwise reject.
 - **Size:** 1,300 to 3,000 game pairs per test.

@@ -163,20 +163,24 @@ fn bench(args: &[String]) {
     };
     let depth: i32 = depth_arg.and_then(|s| s.parse().ok()).unwrap_or(9);
     let off = uci::flag(args, "--off").unwrap_or_default();
-    let t = Instant::now();
+    // Each position gets a fresh searcher (empty hash table) so the node count does not depend on order; only the searches are
+    // timed, not the hash-table allocation.
+    let mut us = 0u128;
     let (mut total, mut sig) = (0u64, String::new());
     for fen in BENCH {
         let mut s = uci::load(net, 64, &off).unwrap_or_else(|e| panic!("{e}"));
         let pos = Position::from_fen(fen).expect("bad FEN");
+        let t = Instant::now();
         let m = s.best_move(&pos, &[], depth, None, |_| {});
+        us += t.elapsed().as_micros();
         println!("{:>10} {} {fen}", s.nodes, m.map(|m| m.uci()).unwrap_or_default());
         total += s.nodes;
         sig.push_str(&m.map(|m| m.uci()).unwrap_or_default());
         sig.push(' ');
     }
-    let ms = t.elapsed().as_millis().max(1);
-    println!("depth {depth} nodes {total} time {ms} ms nps {} moves {sig}", total as u128 * 1000 / ms);
-    println!("{total} nodes {} nps", total as u128 * 1000 / ms);
+    let (ms, nps) = (us / 1000, total as u128 * 1_000_000 / us.max(1));
+    println!("depth {depth} nodes {total} time {ms} ms nps {nps} moves {sig}");
+    println!("{total} nodes {nps} nps");
 }
 
 /// Optional net path after the command; the built-in net when absent.
