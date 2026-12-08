@@ -769,7 +769,7 @@ impl<'a> Searcher<'a> {
             *c = ((*c * (256 - w) + (best - raw_stat).clamp(-400, 400) * CORR_GRAIN * w) / 256).clamp(-CORR_LIMIT, CORR_LIMIT);
         }
         let stored_eval = if raw_stat != -INF { raw_stat as i16 } else { NO_EVAL };
-        self.tt_store(pos.hash, best_move, best, stored_eval, depth as i8, flag, false);
+        self.tt_store(pos.hash, best_move, best, stored_eval, depth.min(i8::MAX as i32) as i8, flag, false);
         best
     }
 

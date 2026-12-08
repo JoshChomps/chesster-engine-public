@@ -180,6 +180,9 @@ impl Position {
         for ch in f[0].chars() {
             match ch {
                 '/' => {
+                    if c != 8 {
+                        return Err(format!("bad FEN board (rank {} has {c} squares): {fen}", r + 1));
+                    }
                     r -= 1;
                     c = 0;
                 }
@@ -194,20 +197,60 @@ impl Position {
                     c += 1;
                 }
             }
+            if c > 8 {
+                return Err(format!("bad FEN board (rank {} too long): {fen}", r + 1));
+            }
         }
-        p.side = if f[1] == "b" { BLACK } else { WHITE };
+        if r != 0 || c != 8 {
+            return Err(format!("bad FEN board (needs 8 ranks of 8 squares): {fen}"));
+        }
+        p.side = match f[1] {
+            "w" => WHITE,
+            "b" => BLACK,
+            s => return Err(format!("bad side to move {s}: {fen}")),
+        };
+        // The move generator assumes one king per side, no pawns on the first or last rank, and a side not to move that is
+        // not in check (else a king could be captured). Reject anything else instead of crashing later.
+        for color in [WHITE, BLACK] {
+            if p.bb[color][KING_T].count_ones() != 1 {
+                return Err(format!("FEN needs exactly one king per side: {fen}"));
+            }
+        }
+        if (p.bb[WHITE][PAWN_T] | p.bb[BLACK][PAWN_T]) & 0xFF00_0000_0000_00FF != 0 {
+            return Err(format!("pawn on the first or last rank: {fen}"));
+        }
+        if p.attacked(p.king_sq(1 - p.side), p.side) {
+            return Err(format!("side not to move is in check: {fen}"));
+        }
         for ch in f[2].chars() {
             p.castling |= match ch {
                 'K' => WK,
                 'Q' => WQ,
                 'k' => BK,
                 'q' => BQ,
-                _ => 0,
+                '-' => 0,
+                _ => return Err(format!("bad castling rights {}: {fen}", f[2])),
             };
+        }
+        // Keep only castling rights whose king and rook stand on their home squares (castling code moves them blindly).
+        let bbs = p.bb;
+        let home = |color: usize, t: usize, sq: usize| bbs[color][t] >> sq & 1 != 0;
+        for (right, color, king, rook) in [(WK, WHITE, 4, 7), (WQ, WHITE, 4, 0), (BK, BLACK, 60, 63), (BQ, BLACK, 60, 56)] {
+            if p.castling & right != 0 && !(home(color, KING_T, king) && home(color, ROOK_T, rook)) {
+                p.castling &= !right;
+            }
         }
         if f[3] != "-" {
             let b = f[3].as_bytes();
-            p.ep = (b[1] - b'1') * 8 + (b[0] - b'a');
+            if b.len() != 2 || !(b'a'..=b'h').contains(&b[0]) || !(b'1'..=b'8').contains(&b[1]) {
+                return Err(format!("bad ep square in FEN: {fen}"));
+            }
+            let sq = (b[1] - b'1') * 8 + (b[0] - b'a');
+            // Keep the ep square only where a pawn can just have made a double step past it; otherwise ignore it.
+            let (rank, pusher) = if p.side == WHITE { (5, sq as i32 - 8) } else { (2, sq as i32 + 8) };
+            if sq / 8 == rank && p.board[sq as usize] == EMPTY && home(1 - p.side, PAWN_T, pusher as usize) {
+                p.ep = sq;
+            }
         }
         p.halfmove = f.get(4).and_then(|s| s.parse().ok()).unwrap_or(0);
         p.fullmove = f.get(5).and_then(|s| s.parse().ok()).unwrap_or(1);
@@ -477,5 +520,44 @@ impl Position {
             h ^= KEYS.side;
         }
         h
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn malformed_fens_are_rejected_not_panicking() {
+        for fen in [
+            "8/8/8/8/8/8/8/8 w - - 0 1",                // no kings
+            "4k3/8/8/8/8/8/8/8 w - - 0 1",              // one king
+            "4k3/8/8/8/8/8/8/4K2K w - - 0 1",           // two white kings
+            "P3k3/8/8/8/8/8/8/4K3 w - - 0 1",           // pawn on the last rank
+            "4k2R/8/8/8/8/8/8/4K3 w - - 0 1",           // black (not to move) in check
+            "rnbqkbnr/pppppppp/8/8/8/8 w KQkq - 0 1",   // six ranks
+            "4k3/8/8/8/8/8/8/4K3 w - z9 0 1",           // bad ep square
+            "4k3/8/8/8/8/8/8/4K3 w - e 0 1",            // short ep square
+            "4k3/8/8/8/8/8/8/4K3 x - - 0 1",            // bad side
+            "4k3/8/8/8/8/8/8/4K3 w X - 0 1",            // bad castling letter
+            "4k3/9/8/8/8/8/8/4K3 w - - 0 1",            // bad digit
+            "4k3/8/8/8/8/8/8/4K3 w",                    // too few fields
+        ] {
+            assert!(Position::from_fen(fen).is_err(), "accepted {fen}");
+        }
+    }
+
+    #[test]
+    fn impossible_castling_and_ep_are_dropped() {
+        let bare = Position::from_fen("4k3/8/8/8/8/8/8/4K3 w - - 0 1").unwrap();
+        let p = Position::from_fen("4k3/8/8/8/8/8/8/4K3 w KQkq e6 0 1").unwrap();
+        assert_eq!((p.castling, p.ep, p.hash), (0, 64, bare.hash));
+        assert_eq!(p.perft(3), bare.perft(3));
+        let q = Position::from_fen("4k2r/8/8/8/8/8/8/R3K3 w KQkq - 0 1").unwrap();
+        assert_eq!(q.castling, WQ | BK);
+        let e = Position::from_fen("rnbqkbnr/ppp1pppp/8/3pP3/8/8/PPPP1PPP/RNBQKBNR w KQkq d6 0 3").unwrap();
+        assert_eq!(e.ep, 43);
+        let s = Position::from_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1").unwrap();
+        assert_eq!((s.hash, s.castling), (Position::startpos().hash, Position::startpos().castling));
     }
 }

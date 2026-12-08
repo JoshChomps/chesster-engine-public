@@ -34,7 +34,18 @@ fn think_ms(tok: &[&str], white: bool, tm: bool) -> Option<(u64, Option<u64>)> {
 
 pub fn load(path: &str, hash_mb: usize, off: &str) -> Result<Searcher<'static>, String> {
     // The net lives for the rest of the process; leaking it gives the searcher a 'static borrow.
-    let net: &'static Net = Box::leak(Box::new(Net::load(path)?));
+    // Each distinct net is loaded once and lives for the rest of the process (the searcher borrows it as 'static), so a
+    // new Hash size or a switch back to an earlier net reuses it instead of leaking another copy.
+    static NETS: std::sync::Mutex<Vec<(String, &'static Net)>> = std::sync::Mutex::new(Vec::new());
+    let mut nets = NETS.lock().unwrap_or_else(|e| e.into_inner());
+    let net: &'static Net = match nets.iter().find(|(p, _)| p == path) {
+        Some(&(_, n)) => n,
+        None => {
+            let n: &'static Net = Box::leak(Box::new(Net::load(path)?));
+            nets.push((path.to_string(), n));
+            n
+        }
+    };
     let mut s = Searcher::new(net, hash_mb);
     for f in off.split(',').filter(|f| !f.is_empty()) {
         match f {
@@ -86,6 +97,7 @@ pub fn run(args: &[String]) {
     let mut loaded: Option<(String, usize, Searcher<'static>)> = None;
     let mut pos = Position::startpos();
     let mut game: Vec<u64> = Vec::new();
+    let mut bad_pos = false; // last `position` command was rejected
 
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
@@ -125,6 +137,10 @@ pub fn run(args: &[String]) {
                     println!("bestmove 0000");
                     continue;
                 };
+                if bad_pos {
+                    println!("bestmove 0000");
+                    continue;
+                }
                 let depth = value_after(&tok, "depth").and_then(|v| v.parse().ok());
                 let nodes: Option<u64> = value_after(&tok, "nodes").and_then(|v| v.parse().ok());
                 s.node_limit = nodes.unwrap_or(u64::MAX);
@@ -149,13 +165,18 @@ pub fn run(args: &[String]) {
             }
             Some("position") => {
                 let mi = tok.iter().position(|t| *t == "moves");
+                bad_pos = false;
                 pos = if tok.get(1) == Some(&"fen") {
-                    Position::from_fen(&tok[2..mi.unwrap_or(tok.len())].join(" ")).unwrap_or_else(|_| Position::startpos())
+                    Position::from_fen(&tok[2..mi.unwrap_or(tok.len())].join(" ")).unwrap_or_else(|e| {
+                        println!("info string {e} (position ignored)");
+                        bad_pos = true;
+                        Position::startpos()
+                    })
                 } else {
                     Position::startpos()
                 };
                 game.clear();
-                for mv in mi.map_or(&[][..], |i| &tok[i + 1..]) {
+                for mv in mi.filter(|_| !bad_pos).map_or(&[][..], |i| &tok[i + 1..]) {
                     match pos.parse_uci(mv) {
                         Some(m) => {
                             game.push(pos.hash);
