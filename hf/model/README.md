@@ -50,7 +50,7 @@ colours reversed.
 | `UCI_Elo` 2600 | 58.9% | 1,000 |
 | `UCI_Elo` 2700 | 45.4% | 1,000 |
 
-Later runs of the same engine scored closer to 50% against the 2600 setting, so read the strength as about 2600 on this
+Later runs of the same engine scored 48.7–51.6% over the three settings together, so read the strength as about 2600 on this
 scale. It is not a CCRL or FIDE rating.
 
 ## Use

@@ -81,7 +81,7 @@ thread each, openings from the UHO book, colours reversed for every opening.
 | `UCI_Elo` 2600 | 58.9% | 1,000 |
 | `UCI_Elo` 2700 | 45.4% | 1,000 |
 
-Later runs of the same engine on the same PC scored closer to 50% against the 2600 setting, so read the strength as
+Later runs of the same engine on the same PC scored 48.7–51.6% over the three settings together, so read the strength as
 **about 2600** on this scale. This is not a CCRL or FIDE rating: those scales differ, and Chesster has not been rated on
 them yet. See [docs/TESTING.md](docs/TESTING.md) for how the tests were run.
 
