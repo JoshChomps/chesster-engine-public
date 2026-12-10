@@ -31,3 +31,5 @@ None of these changes the search: `bench` still prints 886815 nodes.
 - `Hash` is held to its advertised range (1 to 4096 MB); a larger value used to crash the engine.
 - `setoption name EvalFile` reads the file again, so a net re-exported under the same name is picked up without a restart.
 - `chesster bench` times only the searches, so its nodes per second read about 20% higher than in 1.0.0.
+- `go depth N` or `go nodes N` together with a clock or `movetime` now keeps the time limit; the first limit reached ends
+  the search. 1.0.0 dropped the time limit whenever `depth` or `nodes` was given, so `go depth 30 wtime ...` could lose on time.

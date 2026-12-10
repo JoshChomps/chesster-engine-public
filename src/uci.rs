@@ -147,7 +147,10 @@ pub fn run(args: &[String]) {
                 let depth = value_after(&tok, "depth").and_then(|v| v.parse().ok());
                 let nodes: Option<u64> = value_after(&tok, "nodes").and_then(|v| v.parse().ok());
                 s.node_limit = nodes.unwrap_or(u64::MAX);
-                let limits = if depth.is_some() || nodes.is_some() { None } else { think_ms(&tok, pos.side == WHITE, s.use_tm).or(Some((5000, None))) };
+                // A clock or movetime applies also when depth or nodes is given (the first limit reached ends the search);
+                // with none of them, 5 s.
+                let time = think_ms(&tok, pos.side == WHITE, s.use_tm);
+                let limits = if time.is_none() && depth.is_none() && nodes.is_none() { Some((5000, None)) } else { time };
                 s.soft_ms = limits.and_then(|l| l.1);
                 let best = s.best_move(&pos, &game, depth.unwrap_or(64), limits.map(|l| l.0), |i| {
                     let score = if i.score.abs() >= MATE_BOUND {

@@ -14,8 +14,10 @@ openings, at the same time. They never play each other.
 - **Pairing:** every A game has a B twin with the same opponent, opening and colour. The test statistic is the mean
   difference of those pairs, which removes most of the luck of the openings. Its standard error treats the two games of
   a colour-reversed opening as one cluster (they share the opening, so they are not independent).
-- **Decision, written down before the test:** adopt if A − B is above 1.645 standard errors (one-sided 95%). If it is
-  positive but below that bound, run one declared extension of the same size and judge on all games. Otherwise reject.
+- **Decision, written down before the test:** adopt if A − B is above 1.87 standard errors. If it is positive but below
+  that bound, run one declared extension of the same size and judge on all games by the same bound. Otherwise reject.
+  The bound is 1.87 rather than 1.645 because the rule can look twice: 1.645 at both looks adopts a change with no real
+  effect 7.9% of the time, 1.87 keeps that at 5%. (The tests below were judged at 1.645; each verdict is the same at 1.87.)
 - **Size:** 1,300 to 3,000 game pairs per test.
 
 Results from the shipped engine's own test:
