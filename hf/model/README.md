@@ -14,8 +14,6 @@ Chesster is a UCI chess engine written in Rust. It pairs a small neural-network 
 hidden layers) with an alpha-beta search. It plays at **about 2600 against Stockfish 19** at its `UCI_Elo` strength
 setting.
 
-Try it in the browser: [Play Chesster](https://huggingface.co/spaces/JoshChomps/chesster-play).
-
 ## Files
 
 | File | What |
@@ -46,9 +44,9 @@ colours reversed.
 
 | Stockfish setting | Chesster's score | Games |
 |---|---|---|
-| `UCI_Elo` 2500 | 72.3% | 1,000 |
-| `UCI_Elo` 2600 | 58.9% | 1,000 |
-| `UCI_Elo` 2700 | 45.4% | 1,000 |
+| `UCI_Elo` 2500 | 72.3% | 500 |
+| `UCI_Elo` 2600 | 58.9% | 500 |
+| `UCI_Elo` 2700 | 45.4% | 500 |
 
 Later runs of the same engine scored 48.7–51.6% over the three settings together, so read the strength as about 2600 on this
 scale. It is not a CCRL or FIDE rating.
@@ -61,8 +59,8 @@ chesster bench           # 886815 nodes: the build signature
 chesster --net other.chnet
 ```
 
-One thread; no pondering; `stop` is not supported yet. Without AVX2 (Apple silicon, ARM) the engine runs about 6 times
-slower.
+One thread; no pondering; `stop` is not supported yet. x86 CPUs without AVX2 run about 6 times slower; Apple
+silicon and other ARM CPUs also use this slower path (not measured there).
 
 ## License
 

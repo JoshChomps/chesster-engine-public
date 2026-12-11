@@ -42,5 +42,5 @@ switches that did not pass testing are kept and can be turned on with `--off +na
 
 ## Speed
 
-About 0.45 million nodes per second on one thread of a desktop PC with this net. `chesster bench` measures it, and
+About 0.45 million nodes per second on one thread of a laptop (Intel Core i7-12650H) with this net. `chesster bench` measures it, and
 `chesster eval-bench` measures the net alone.

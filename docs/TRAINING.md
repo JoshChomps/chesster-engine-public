@@ -48,8 +48,8 @@ are diagnostics only. Nets that looked better on them lost in games more than on
 
 ```
 python -m chesster.export out/mynet/ternary-hidden.pt mynet.chnet
-target/release/chesster bench mynet.chnet          # from the repository root
-target/release/chesster --net mynet.chnet          # play with it
+target/release/chesster bench training/mynet.chnet          # from the repository root
+target/release/chesster --net training/mynet.chnet          # play with it
 ```
 
 `python training/tests/test_rust_net.py` checks that the Rust engine and PyTorch compute the same values on the same
@@ -60,7 +60,7 @@ nets. Run it after changing either side.
 Compare a new net with the shipped one in games against Stockfish, not by training loss. See [TESTING.md](TESTING.md):
 
 ```
-A_NET=mynet.chnet B_EXE=target/release/chesster tools/gauntlet_ab.sh mynet_vs_default
+A_NET=training/mynet.chnet B_EXE=target/release/chesster tools/gauntlet_ab.sh mynet_vs_default
 ```
 
 ## Tests

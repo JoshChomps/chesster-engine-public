@@ -35,9 +35,10 @@ strength limiter, not a CCRL or FIDE rating (see [Limitations](#limitations-and-
 
 A game from the test that adopted the final engine: Chesster (White) against Stockfish 19 at `UCI_Elo` 2700, 10 s +
 0.1 s per move. Games in these tests start from the UHO opening book, whose positions are unbalanced on purpose so that
-fewer games end in draws; here White starts about one pawn ahead. Chesster opens the position with **23. Nxf6**,
-sacrificing the knight to break open the black king, and mates on move 36. Both engines' own evaluations are plotted
-move by move: Stockfish agrees with Chesster's assessment throughout, and Chesster sees the attack first.
+fewer games end in draws; here White starts about one pawn ahead. Chesster starts a forcing sequence with
+**23. Nxf6**: the knight takes a pawn and opens the f-file onto the black queen, and after 23... Rxh4 24. Nxd7+ Nxd7
+25. Rxf7+ Kxf7 the black king has lost its cover. White mates on move 36. Both engines' own evaluations are plotted move
+by move; apart from one 0.00 from Stockfish at move 20, the two track each other closely.
 
 ![Chesster against Stockfish UCI_Elo 2700: the key move, both evaluations, and the final mate](docs/figures/showcase_game.png)
 
@@ -58,8 +59,7 @@ info depth 8 score cp 809 nodes 46264 pv d5f6
 bestmove d5f6
 ```
 
-Try it yourself: the [browser demo on Hugging Face](https://huggingface.co/spaces/JoshChomps/chesster-play) plays
-against you, or download an executable from [Releases](../../releases) and load it in any chess GUI.
+Try it yourself: download an executable from [Releases](../../releases) and load it in any chess GUI.
 
 ---
 
@@ -215,7 +215,7 @@ UHO opening book. From a POSIX shell (Git Bash works on Windows):
 
 ```
 export FASTCHESS=/path/to/fastchess STOCKFISH=/path/to/stockfish BOOK=/path/to/UHO_Lichess_4852_v1.epd
-A_NET=mynet.chnet B_EXE=target/release/chesster tools/gauntlet_ab.sh mynet_vs_default 250
+A_NET=training/mynet.chnet B_EXE=target/release/chesster tools/gauntlet_ab.sh mynet_vs_default 250
 python tools/gauntlet_ab.py results/mynet_vs_default              # paired difference and the decision
 python tools/loss_report.py results/mynet_vs_default/A/games.pgn  # costliest move of each lost game, by cause
 ```
@@ -444,7 +444,7 @@ About one extra ply of search reduced every kind of error and gained more than a
 | Search signature | `chesster bench`: fixed-depth search of 10 positions at depth 9 | 886,815 nodes on every build and platform |
 | Rust–PyTorch parity | [`training/tests/test_rust_net.py`](training/tests/test_rust_net.py): same positions through both, random and trained nets | Max difference < 2.3×10⁻³ logit, mean ≈ 10⁻⁶ |
 | Accumulator exactness | Incremental against from-scratch accumulators along random games | Zero drift over 171k plies |
-| SIMD against scalar | AVX2 kernels and the scalar fallback on the same positions | Bit-identical results |
+| SIMD against scalar | Unit test of the AVX2 ternary kernels against the scalar code; `bench` on the no-AVX2 path | Same integer sums; the same 886,815 nodes |
 | Unit tests | `cargo test --release`; `pytest training/tests` | All pass |
 | Continuous integration | [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs build, tests, perft and the bench signature on Linux, Windows and macOS | Every push |
 | Release builds | [`.github/workflows/release.yml`](.github/workflows/release.yml) builds six executables, net included | v1.0.0 |
@@ -482,7 +482,7 @@ repository; the per-test numbers above are the ones in the report. The figures a
 | [`training/binpack-dump/`](training/binpack-dump/) | Rust tool that turns Stockfish `.binpack` files into memory-mapped training shards |
 | [`tools/`](tools/) | Match scripts: paired A/B gauntlet against Stockfish, decision rule, loss diagnostics |
 | [`docs/`](docs/) | [How it works](docs/HOW_IT_WORKS.md), [training](docs/TRAINING.md), [testing](docs/TESTING.md), [release notes](docs/RELEASE_NOTES.md), README figures |
-| [`hf/`](hf/) | Hugging Face model card and browser demo (Gradio) |
+| [`hf/`](hf/) | Hugging Face model card, and a browser demo app (Gradio; not hosted yet) |
 | [`.github/workflows/`](.github/workflows/) | CI on three platforms; release builds |
 
 ## References
