@@ -35,12 +35,16 @@ strength limiter, not a CCRL or FIDE rating (see [Limitations](#limitations-and-
 
 A game from the test that adopted the final engine: Chesster (White) against Stockfish 19 at `UCI_Elo` 2700, 10 s +
 0.1 s per move. Games in these tests start from the UHO opening book, whose positions are unbalanced on purpose so that
-fewer games end in draws; here White starts about one pawn ahead. Chesster starts a forcing sequence with
-**23. Nxf6**: the knight takes a pawn and opens the f-file onto the black queen, and after 23... Rxh4 24. Nxd7+ Nxd7
-25. Rxf7+ Kxf7 the black king has lost its cover. White mates on move 36. Both engines' own evaluations are plotted move
-by move; apart from one 0.00 from Stockfish at move 20, the two track each other closely.
+fewer games end in draws; here White starts about one pawn ahead.
 
-![Chesster against Stockfish UCI_Elo 2700: the key move, both evaluations, and the final mate](docs/figures/showcase_game.png)
+A full-strength Stockfish 19 analysis after the game (depth 24) shows where it was won. The weakened Stockfish lost about
+two pawns with each of 9... Bb6 and 13... Nh6, and White was about six pawns up by move 15; Chesster's own worst moves,
+12. Nd5 and 16. Rc1, gave back about 1.3 and 1.5. From there Chesster converted, playing the analysis's first choice on
+23 of its 29 moves. **23. Nxf6** takes a pawn and opens the f-file onto the black queen, and after 23... Rxh4
+24. Nxd7+ Nxd7 25. Rxf7+ Kxf7 the black king has lost its cover. White has a forced mate from 30. Qxd7+; Chesster first
+reports it at move 34 and mates on move 36. Chesster's own scores run below the analysis but rise with it.
+
+![Chesster against Stockfish UCI_Elo 2700: the key move, Chesster's evaluation against a full-strength analysis, and the final mate](docs/figures/showcase_game.png)
 
 Chesster's search on the position before 23. Nxf6 (release build, `go movetime 2500`). It settles on the sacrifice from
 depth 3 on (`d5f6`, scores in centipawns for White; node counts are the same on every machine):

@@ -52,6 +52,15 @@ DEMO_PGN = """[White "Chesster"]
 33. d7 { +23.18/7 } 33... Re4 { -M12/15 } 34. Qf7+ { +M7/4 } 34... Kg5 { -M6/47 } 35. d8=Q+ { +M3/2 }
 35... Kg4 { -M2/1 } 36. Qf3# { +M1/1 } 1-0
 """
+# Full-strength Stockfish 19 analysis of the same game after it was played: the score (centipawns for White, or "M<n>":
+# White mates in n) of the position before each move above, in order from 7... a6 to 36. Qf3#. Depth 24, 6 threads,
+# 1 GB hash, no strength limit (python-chess `engine.analyse`). The in-game comments of the weakened Stockfish are not
+# plotted: in `UCI_Elo` mode it often plays a move other than the one its score belongs to, and it logged one stray 0.00
+# (20... Rg5, where this analysis gives +6.57 and a 3-minute search finds no defence better than +6.14).
+ANALYSIS = [103, 114, 83, 155, 152, 365, 374, 375, 402, 416, 287, 306, 322, 531, 549, 602, 612, 612, 457, 474,
+            480, 554, 601, 633, 647, 659, 657, 712, 753, 966, 985, 1056, 1079, 1148, 1130, 1211, 1221, 1217, 1235,
+            1375, 1322, 1489, 1349, 1582, 1666, "M8", "M7", "M7", "M6", "M6", "M5", "M5", "M5", "M4", "M3", "M2",
+            "M1", "M1"]
 GLYPH = {"k": "♚", "q": "♛", "r": "♜", "b": "♝", "n": "♞", "p": "♟"}
 SQ_LIGHT, SQ_DARK = "#E9ECF1", "#9AA8BD"
 
@@ -88,28 +97,37 @@ def draw_board(ax, board, arrow=None, highlight=(), mark=None, title=""):
     ax.set_title(title, fontsize=10.5)
 
 
-def parse_eval(comment):
+CLIP, MATE_Y = 18.0, 21.0  # pawns shown up to +18; mate scores drawn on their own band above
+
+
+def to_y(v):
+    """Plot height for a score: pawns for White, clipped at CLIP; mates on the mate band."""
+    if isinstance(v, str):
+        return MATE_Y if not v.startswith("-") else -MATE_Y
+    return max(-CLIP, min(CLIP, v))
+
+
+def chesster_score(comment):
+    """Chesster's in-game score from a comment such as '+7.76/9' or '+M7/4' (pawns, or 'M7' for a mate)."""
     s = comment.strip().split("/")[0]
-    if "M" in s:
-        return 15.0 if not s.startswith("-") else -15.0
-    return max(-15.0, min(15.0, float(s)))
+    return s.lstrip("+") if "M" in s else float(s)
 
 
 def showcase():
     game = chess.pgn.read_game(io.StringIO(DEMO_PGN))
     board = game.board()
     before = None
-    plies, ch, sf = [], [], []
-    for node in game.mainline():
+    ch_x, ch_y, sf_x, sf_y = [], [], [], []
+    for i, node in enumerate(game.mainline()):
         if board.fullmove_number == 23 and board.turn == chess.WHITE:
             before = board.copy()
-        v = parse_eval(node.comment)
-        move_no = board.fullmove_number + (0.5 if board.turn == chess.BLACK else 0.0)
-        if board.turn == chess.WHITE:
-            plies.append(move_no)
-            ch.append(v)
-        else:
-            sf.append((move_no, -v))  # Stockfish's own view, turned to White's
+        x = board.fullmove_number + (0.5 if board.turn == chess.BLACK else 0.0)
+        a = ANALYSIS[i]
+        sf_x.append(x)
+        sf_y.append(to_y(a / 100 if isinstance(a, int) else a))
+        if board.turn == chess.WHITE:  # Chesster plays White
+            ch_x.append(x)
+            ch_y.append(to_y(chesster_score(node.comment)))
         board.push(node.move)
     final = board
     last = game.end().move
@@ -119,17 +137,21 @@ def showcase():
     a, b, c = fig.add_subplot(gs[0]), fig.add_subplot(gs[1]), fig.add_subplot(gs[2])
     draw_board(a, before, arrow=(chess.D5, chess.F6), title="Move 23: Chesster plays Nxf6")
     b.axhline(0, color="#333", lw=0.6)
-    b.plot(plies, ch, color=NAVY, lw=2, marker="o", ms=3.5, label="Chesster's evaluation")
-    b.plot([m for m, _ in sf], [v for _, v in sf], color=GOLD, lw=2, marker="s", ms=3.2,
-           label="Stockfish's evaluation (from White's side)")
+    b.plot(sf_x, sf_y, color=GOLD, lw=2, marker="s", ms=2.8,
+           label="Stockfish 19, full strength,\nanalysing after the game (depth 24)")
+    b.plot(ch_x, ch_y, color=NAVY, lw=1.6, marker="o", ms=3.5, label="Chesster, during the game")
+    for x, y, ty, txt in [(10, 3.65, -1.6, "Black's mistake 9... Bb6"), (14, 5.31, 0.6, "Black's mistake 13... Nh6")]:
+        b.annotate(txt, xy=(x, y), xytext=(x + 0.4, ty), fontsize=8, color=RED,
+                   arrowprops=dict(arrowstyle="-", color=RED, lw=0.7))
+    b.text(36.8, 1.2, "Chesster's +21 to +25\nat moves 31-33 are\ndrawn at +18", fontsize=7.5, color="#555", ha="right")
     b.axvline(23, color=GREY, lw=0.8, ls="--")
-    b.text(23.3, -3.2, "23. Nxf6", fontsize=9, color="#444")
-    b.set_ylim(-4, 16.5)
-    b.set_yticks([-4, 0, 4, 8, 12, 15], ["-4", "0", "+4", "+8", "+12", "mate"])
+    b.text(23.3, -3.3, "23. Nxf6", fontsize=9, color="#444")
+    b.set_ylim(-4, MATE_Y + 1.2)
+    b.set_yticks([0, 4, 8, 12, 16, MATE_Y], ["0", "+4", "+8", "+12", "+16", "mate"])
     b.set_xlabel("Move number")
     b.set_ylabel("Evaluation for White (pawns)")
-    b.set_title("Both engines' evaluations, move by move", fontsize=10.5)
-    b.legend(frameon=False, loc="center left", bbox_to_anchor=(0.0, 0.89), fontsize=8.5)
+    b.set_title("Evaluations, move by move", fontsize=10.5)
+    b.legend(frameon=False, loc="upper left", fontsize=8)
     b.grid(axis="y", color="#E6E6E6", lw=0.6)
     b.set_axisbelow(True)
     draw_board(c, final, highlight=(last.from_square, last.to_square), mark=final.king(chess.BLACK),
