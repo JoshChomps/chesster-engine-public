@@ -1,0 +1,534 @@
+\documentclass[conference,10pt]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit,calc}
+\usepackage[hidelinks]{hyperref}
+\usepackage{cite}
+
+\definecolor{navy}{HTML}{1F3B63}
+\definecolor{gold}{HTML}{C8962E}
+\definecolor{lightgrey}{HTML}{E8EAEE}
+
+\newcommand{\sota}{state of the art}
+\newcommand{\elo}[1]{\ensuremath{#1}}
+
+\begin{document}
+
+\title{Chesster: A Ternary-Weight Neural Chess Engine\\and the Case for Paired External Gauntlets}
+
+\author{\IEEEauthorblockN{Josh Chomiak}
+\IEEEauthorblockA{UBC\\
+Code: \url{https://github.com/JoshChomps/chesster-engine-public}}}
+
+\maketitle
+
+\begin{abstract}
+We present Chesster, an open-source chess engine that pairs a small neural evaluation network with an alpha-beta search
+written from scratch in Rust. The network follows the efficiently updatable (NNUE) design, a $768\!\rightarrow\!1024
+\!\rightarrow\!32\!\rightarrow\!32\!\rightarrow\!1$ shape whose hidden layers use ternary $\{-1,0,+1\}$ weights. It is
+trained on 40 million publicly available Stockfish evaluations and runs on one laptop CPU thread at about 440k
+nodes/s. Across measured steps the engine progressed from about 1610 to about 2600 on Stockfish~19's \texttt{UCI\_Elo}
+scale at 10\,s + 0.1\,s increment (10+0.1), scoring 72.3\%, 58.9\% and 45.4\% against 2500, 2600 and 2700 over 500 games
+each. Three cheap signals misled us. Validation loss twice favoured weaker networks, a fixed-depth offline benchmark
+rewarded slower architectures that lost timed games, and self-play SPRTs overstated search gains: our largest batch of
+search changes kept less than half of its self-play gain against outside opponents, and one change that passed its SPRT
+gained nothing against them. We therefore judge adoption by a \emph{paired external gauntlet}, where
+candidate and control face fixed opponents from identical openings under a pre-specified pass rule. Two of seven tested
+changes cleared this bar, with the largest gain (+92~Elo) coming from a 2.5$\times$ speed-up rather than a new search
+heuristic.
+\end{abstract}
+
+\begin{IEEEkeywords}
+computer chess, NNUE, ternary neural networks, quantization, game-tree search, engine evaluation, sequential testing
+\end{IEEEkeywords}
+
+% =====================================================================================================================
+\section{Introduction}
+
+Chess has been a benchmark for machine intelligence since Shannon's 1950 proposal~\cite{shannon1950}. Two designs dominate
+today. Leela Chess Zero~\cite{lc0}, following AlphaZero~\cite{silver2018}, pairs a large convolutional or transformer network
+with Monte Carlo tree search and needs a GPU. Stockfish~\cite{stockfish} instead pairs a deep alpha-beta search with an
+\emph{efficiently updatable neural network} (NNUE)~\cite{nasu2018}: a small, mostly integer network whose first layer is
+updated incrementally as moves are made. On a multi-core CPU it searches tens of millions of positions per second. For a solo
+developer on a laptop, NNUE is practical, though convenient offline metrics can easily mislead iteration when they diverge
+from game strength.
+
+This report covers Chesster's PyTorch training pipeline, Rust engine, and evaluation methodology under a tight compute
+budget. We ask three questions:
+\begin{itemize}
+\item \textbf{Q1:} Can a network with ternary hidden layers, trained on public data, drive a from-scratch engine to
+master-level play on one CPU thread?
+\item \textbf{Q2:} Which levers actually move playing strength: data filtering, data scale, network shape, raw speed, or
+search heuristics?
+\item \textbf{Q3:} How should a change be judged when the cheap signals (training loss, offline puzzles, self-play
+matches) disagree with each other?
+\end{itemize}
+
+\noindent Our contributions are:
+\begin{enumerate}
+\item An open-source engine (AGPL-3.0) with a ternary-hidden NNUE-style network. Its integer accumulator is exactly
+reproducible under incremental updates, and its SIMD kernels are chosen at run time. The search plays identically,
+node for node, on every build and platform we tested.
+\item A training recipe built from controlled ablations. Training only on quiet positions was worth $+227$~Elo at
+equal data, and dropping mate scores helped twice. A wide first layer with tiny later layers beat deeper nets because the
+engine's cost lies after the first layer.
+\item Evidence that three common proxies mis-rank candidates: validation loss, fixed-depth offline benchmarks, and
+self-play sequential tests. We also give a paired external-gauntlet protocol that resolves about $\pm$1.5 score points per
+test.
+\item An error taxonomy for the games the engine fails to win. Applied to the adopted speed-up, it attributes the
+strength gain to fewer evaluation blind spots and fewer too-shallow searches.
+\end{enumerate}
+
+% =====================================================================================================================
+\section{Related Work}
+
+\textbf{Alpha-beta search.} Alpha-beta pruning~\cite{knuth1975} remains the core of most strong engines. Deep
+Blue~\cite{campbell2002} showed how far a fast evaluation inside a selective alpha-beta search can go. Modern engines layer
+many heuristics on it: principal variation search~\cite{marsland1986}, null-move pruning~\cite{donninger1993}, the history
+heuristic~\cite{schaeffer1989}, singular extensions~\cite{anantharaman1990}, late-move reductions and futility pruning.
+Chesster implements a subset of these and measures each one.
+
+\textbf{Neural evaluation.} NNUE was introduced for computer shogi by Nasu~\cite{nasu2018} and adopted by Stockfish in 2020.
+Its key property is that the first layer depends on piece-square features. A move changes only a few of them, so the
+first-layer output can be updated in a handful of vector additions. AlphaZero~\cite{silver2018} and Leela~\cite{lc0} instead
+learn from self-play with far larger networks. Ruoss et~al.~\cite{ruoss2024} reach grandmaster-level play with a 270M-parameter
+transformer and no search. They also report that puzzle accuracy tracks playing strength, which motivated our offline
+benchmark. Maia~\cite{mcilroy2020} models human rather than optimal play. Chesster targets the opposite regime: a CPU-only
+network under 3.2\,MB where alpha-beta search carries most of the tactical load.
+
+\textbf{Low-bit networks.} Binary and ternary weights have been studied widely for efficient inference:
+BinaryConnect~\cite{courbariaux2015}, Ternary Weight Networks~\cite{li2016}, Trained Ternary Quantization~\cite{zhu2017},
+XNOR-Net~\cite{rastegari2016}, and integer-only inference~\cite{jacob2018}. Recently BitNet~\cite{wang2023} and BitNet
+b1.58~\cite{ma2024} showed that ternary language models trained with quantization in the loop can match full-precision
+quality. Chesster adopts the b1.58 recipe (absmean scaling, a straight-through estimator~\cite{bengio2013}) for the hidden
+layers of an NNUE network, where the hidden layers are the per-node cost of evaluation.
+
+\textbf{Engine testing.} Engine changes are usually judged by Wald's sequential probability ratio test
+(SPRT)~\cite{wald1945} over self-play games, as in Stockfish's Fishtest~\cite{fishtest}. Results are expressed in Elo
+differences~\cite{elo1978}. Rating lists such as CCRL~\cite{ccrl} measure engines against many outside opponents. We use
+fastchess~\cite{fastchess} for all matches. We find that self-play SPRT, the community standard, systematically overstated
+gains for this engine (Section~\ref{sec:selfplay}).
+
+% =====================================================================================================================
+\section{Methods}
+
+\begin{figure*}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[font=\footnotesize, >=Stealth,
+  box/.style={draw=navy, line width=0.6pt, rounded corners=2pt, align=center, minimum height=9.5mm, inner sep=3pt, fill=white},
+  stage/.style={box, fill=lightgrey},
+  lab/.style={font=\scriptsize, text=black!70, align=center}]
+  % training side
+  \node[stage, minimum width=24mm] (data) {Lichess evaluations\\40M positions, $\geq$ depth 20};
+  \node[box, right=5mm of data, minimum width=24mm] (filter) {Quiet filter,\\drop mates};
+  \node[box, right=5mm of filter, minimum width=28mm] (train) {PyTorch training\\ternary hidden layers (STE)};
+  \node[box, right=5mm of train, minimum width=20mm] (export) {Export\\\texttt{.chnet}};
+  % engine
+  \node[stage, right=7mm of export, minimum width=44mm, minimum height=15mm] (engine)
+    {\textbf{Rust engine}\\bitboards $\cdot$ incremental int32 accumulator\\AVX2 ternary kernels $\cdot$ alpha-beta search};
+  % evaluation
+  \node[box, above=6mm of export, minimum width=30mm] (harness) {Offline harness\\puzzles, agreement, wp loss};
+  \node[box, below=7mm of engine, minimum width=44mm, fill=gold!18, draw=gold!80!black] (gauntlet)
+    {\textbf{Paired A/B gauntlet}\\vs Stockfish 19 at UCI\_Elo 2500/2600/2700};
+  \node[box, below=8mm of export, minimum width=26mm] (diag) {Error diagnostics\\(cause, phase, depth)};
+  \draw[->] (data) -- (filter);
+  \draw[->] (filter) -- (train);
+  \draw[->] (train) -- (export);
+  \draw[->] (export) -- (engine);
+  \draw[->] (export.north) -- (harness.south);
+  \draw[->] (engine) -- (gauntlet);
+  \draw[->] (gauntlet) -- (diag);
+  \draw[->, dashed, gold!80!black] (diag.west) -| node[lab, pos=0.75, left] {adopt / reject\\next change} (train.south);
+  \node[lab, right=1mm of harness.east] {filter only};
+  \node[lab, above=0.5mm of gauntlet.north east, anchor=south east] {decides adoption};
+\end{tikzpicture}}
+\caption{The Chesster pipeline. Nets are trained in PyTorch with quantization in the loop and exported to a compact binary
+format that the Rust engine loads, or builds into its executable. The offline harness and self-play tests are used only
+to filter candidates; adoption is decided by a paired gauntlet against fixed outside opponents.}
+\label{fig:pipeline}
+\end{figure*}
+
+\subsection{Network and quantization}
+
+\textbf{Inputs.} A position is encoded as $x \in \{0,1\}^{768}$, one bit per (piece type, colour, square), from the side to
+move's point of view (the board is mirrored when Black is to move). A typical position activates about 30 features.
+
+\textbf{First layer (accumulator).} The first layer computes $a = W_1 x + b_1 \in \mathbb{R}^{1024}$. In the engine $W_1$ is
+stored as 16-bit integers with one global scale, and $a$ as 32-bit integers. A move that removes feature set $R$ and adds
+feature set $A$ updates
+\begin{equation}
+a' \;=\; a \;-\; \sum_{f\in R} W_1[:,f] \;+\; \sum_{f\in A} W_1[:,f],
+\label{eq:acc}
+\end{equation}
+which costs one to three column operations instead of a full matrix product. Because the arithmetic is integer, the
+incremental result equals a from-scratch computation exactly. We measured zero drift over 171k plies of random games. The
+engine also delays the update until a node is actually evaluated, and caches accumulators (a ``Finny'' cache).
+
+\textbf{Ternary hidden layers.} The next layers ($1024\!\rightarrow\!32\!\rightarrow\!32$) use ternary weights in the BitNet
+b1.58 form~\cite{ma2024}. For each group $g$ of up to 64 consecutive input weights of an output unit,
+\begin{equation}
+\begin{aligned}
+\gamma_g &= \tfrac{1}{|g|}\textstyle\sum_{j\in g}|w_j|,\\
+\tilde w_j &= \gamma_g \cdot \mathrm{clip}\!\left(\mathrm{round}(w_j/\gamma_g),\,-1,\,1\right).
+\end{aligned}
+\label{eq:tern}
+\end{equation}
+Activations entering a ternary layer are quantized to 8 bits per vector with an absmax scale, $s=\max_i|h_i|/127$. Each
+output is then a sum of added or subtracted bytes times per-group scales. During training, the forward pass uses $\tilde w$
+and quantized activations. A straight-through estimator~\cite{bengio2013} passes gradients to full-precision shadow weights.
+The value head ($32\!\rightarrow\!1$) and the first layer stay in higher precision, and every hidden layer is followed by a ReLU.
+
+\textbf{Objective.} With $c$ the Stockfish evaluation in centipawns (clipped to $\pm$1500) and $v$ the network's output
+logit, the value target is a win probability, $y=\sigma(c/400)$. Training also uses an auxiliary 4096-way move (policy)
+head on the same trunk, with Stockfish's best move $m^\star$ as the label:
+\begin{equation}
+\mathcal{L} \;=\; \big(\sigma(v) - y\big)^2 \;+\; \lambda\, \mathrm{CE}\big(\pi, m^\star\big), \qquad \lambda = 0.02.
+\label{eq:loss}
+\end{equation}
+In early runs, lowering $\lambda$ to 0.02 reduced value error by about a quarter without hurting move matching. The
+policy term acts as a regularizer; the engine does not use the policy head at play time.
+
+\subsection{Training data}
+
+Training positions come from the Lichess evaluation database~\cite{lichessevals}: positions analyzed by Stockfish, released
+under CC0. We keep evaluations of depth 20 or more and build 40M training positions plus 4M for validation. Two filters
+matter.
+\begin{itemize}
+\item The \emph{quiet filter} keeps positions that are not in check and whose best move is not a capture. These are the
+positions the engine evaluates at the leaves of its quiescence search.
+\item \emph{Mate-scored positions} are dropped. They would need a fixed $\pm$2000\,cp label, beyond the $\pm$1500 clip of
+ordinary scores, which distorts the value scale.
+\end{itemize}
+About 69\% of positions are quiet. The shipped net (\emph{run5d}) was trained for 8 epochs with batch 2048 and learning rate
+$2\!\times\!10^{-3}$ on a single T4 GPU.
+
+\subsection{Search engine}
+
+The engine is written in Rust around 64-bit bitboards. Its move generator reproduces every published perft count and runs
+at 34.9M nodes/s. The search is iterative-deepening principal variation search with:
+\begin{itemize}
+\item a transposition table and aspiration windows;
+\item null-move pruning, late-move reductions, reverse futility pruning, and futility and late-move pruning of quiet moves;
+\item static-exchange (SEE) pruning of losing captures, also in quiescence, with delta pruning;
+\item singular extensions with multi-cut, and check extensions;
+\item move ordering by transposition-table move, captures by most valuable victim, killers, and history with penalties;
+\item time allocation of about 1/30 of the remaining clock plus most of the increment, keeping the best move of an
+unfinished iteration.
+\end{itemize}
+Every feature can be disabled from the command line, which makes ablations a matter of flags. The engine checks for
+AVX2 and FMA at run time. If they are present, it uses SIMD kernels for the accumulator update, the activation
+quantization and the ternary dot products, with 4-row kernels for the 1024-wide layer. Otherwise it falls back to scalar
+code that produces bit-identical results. A fixed-depth benchmark of 10 positions (886,815 nodes at depth 9) acts as a
+build signature. The same count on every build means the same search, and our CI checks it on Linux, Windows and macOS
+(ARM).
+
+\subsection{Evaluation protocol}
+\label{sec:protocol}
+
+We use fast offline and self-play checks as screening \emph{filters} and reserve adoption \emph{decisions} for paired
+external matches.
+
+\textbf{Offline harness (filter).} Each net is run through the engine on two sets:
+\begin{itemize}
+\item 1,000 Lichess puzzles in five rating bands, scored by accuracy;
+\item 1,000 positions from Chesster's own games, labelled by Stockfish at depth 16, scored by best-move agreement and by
+mean win-probability loss of the engine's move (\emph{wp loss}).
+\end{itemize}
+
+\textbf{Self-play SPRT (filter).} A change is tested against the same engine without it. We use fastchess, the UHO opening
+book with colour-reversed pairs, and an SPRT with $H_0{:}\,\Delta\mathrm{Elo}=0$, $H_1{:}\,\Delta\mathrm{Elo}=10$ and
+$\alpha=\beta=0.05$, capped at 800 games in the early batches and 3,000 later.
+
+\textbf{Paired external gauntlet (decision).} Candidate $A$ and control $B$ run concurrently in separate processes against
+Stockfish~19 at \texttt{UCI\_LimitStrength} (\texttt{UCI\_Elo} 2500, 2600, 2700), single-threaded at 10\,s + 0.1\,s
+increment (10+0.1) on openings from one seeded book. $A$ and $B$ never play each other. Game $k$ of $A$ is paired
+with the game of $B$ that has the same opponent, opening and colour. With $s$ the points scored ($0$, $\tfrac12$ or $1$),
+\begin{equation}
+D = \frac{1}{n}\sum_{k=1}^{n}\big(s_{A,k}-s_{B,k}\big), \qquad
+\widehat{\mathrm{SE}} = \frac{\mathrm{sd}(s_A - s_B)}{\sqrt{n}}.
+\label{eq:paired}
+\end{equation}
+The rule is written down before the first game. Adopt if $D > 1.645\,\widehat{\mathrm{SE}}$ (nominal one-sided 95\% on the first look). If $0 < D \le
+1.645\,\widehat{\mathrm{SE}}$, run one declared extension of equal size and judge on all games. Otherwise reject. Pairing
+removes most opening luck. With 1,500 pairs, $\widehat{\mathrm{SE}}\approx1.5$ points, so effects of about $+3$ points
+(about $+20$~Elo) can be detected.
+
+\textbf{Error diagnostics.} For every game Chesster did not win, we find its single move with the largest drop in win
+probability, using the opponent's own reported evaluation before and after the move. A drop of 0.20 or more is a
+\emph{decisive error}, and we classify it in three ways:
+\begin{itemize}
+\item a \emph{blind spot} if Chesster's own evaluation at that move still gave it at least 50\% while the opponent's gave
+it under 35\%;
+\item \emph{already worse} if the opponent's evaluation before the move was under 40\%;
+\item otherwise \emph{saw it, too shallow}: Chesster's own score already showed the trouble, but its search could not
+avoid it.
+\end{itemize}
+
+\textbf{Setup.} Unless stated otherwise, all games ran on one laptop with an Intel Core i7-12650H (10 cores) and 16\,GB of
+RAM, at three games per process and below-normal priority.
+
+\subsection{Implementation and reproducibility}
+
+The engine is about 3,200 lines of Rust with no dependencies; the training code is about 2,100 lines of Python. Four
+automated checks guard against silent mismatches between them:
+\begin{itemize}
+\item \textbf{Rules:} the move generator matches the published perft counts, including deep positions with castling,
+en passant and promotions.
+\item \textbf{Parity:} the Rust network and the PyTorch model are evaluated on the same positions for random and trained
+nets. The largest difference is under $2.3\times10^{-3}$ logit and the mean about $10^{-6}$, well under a centipawn.
+\item \textbf{Exactness:} incremental and from-scratch accumulators are compared along random games (zero drift).
+\item \textbf{Signature:} the fixed-depth benchmark must give 886,815 nodes on every build.
+\end{itemize}
+A continuous-integration pipeline runs these checks on Linux, Windows and macOS on every change. A tagged release builds
+six binaries (generic and AVX2 builds for Windows and Linux, plus macOS on ARM and Intel), each with the network built
+in. The network, the binaries and a model card are also published on Hugging Face. Every match in this report was played
+with fastchess from a fixed opening seed, and the
+raw games and per-test summaries are archived.
+
+% =====================================================================================================================
+\section{Results}
+
+\subsection{Offline metrics misrank networks}
+
+Table~\ref{tab:ladder} shows a controlled ``data ladder''. Four $256\!\rightarrow\!128\!\rightarrow\!64$ nets were trained
+with the same compute (4M samples seen) on 250k, 1M or 4M positions, or on 4M \emph{quiet} positions (Q3). They were then
+ranked by a 180-game round robin. Validation loss prefers N3 to Q3, yet Q3 is the strongest net by $+227\pm150$~Elo.
+Validation loss also prefers run3b to run3a, yet run3b scored only 7/20 against it. The two harness metrics computed
+through the engine, agreement and wp loss, order all six nets (the four in Table~\ref{tab:ladder}, run3a and run3b)
+consistently with every game result. From then on, trainer metrics were treated
+as diagnostics only.
+
+\begin{table}[t]
+\caption{Data ladder: validation loss versus games (256-128-64, equal compute)}
+\label{tab:ladder}
+\centering
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lccccr@{}}
+\toprule
+Net & Data & Val.\ MSE $\downarrow$ & Puzzles $\uparrow$ & wp loss $\downarrow$ & Elo (games) \\
+\midrule
+N1 & 250k        & 0.0205 & 60.5\% & 3.54 & 0 \\
+N2 & 1M          & 0.0158 & 71.5\% & 2.62 & $+568$ \\
+N3 & 4M          & \textbf{0.0150} & 74.1\% & 2.08 & $+647$ \\
+Q3 & 4M quiet    & 0.0166 & \textbf{76.0\%} & \textbf{1.62} & $\mathbf{+874}$ \\
+\bottomrule
+\end{tabular}
+\vspace{2pt}
+
+\footnotesize Elo relative to N1 by maximum likelihood over 6 pairings $\times$ 30 games at 10+0.1; $\pm$95--244. Val.\ MSE
+is on win probability; wp loss in percentage points per move.
+\end{table}
+
+\subsection{Network shape: speed is part of the evaluation}
+
+The first 40M-position runs trained wider nets ($1024\!\rightarrow\!512\!\rightarrow\!256$). At a fixed search depth of 4
+the harness ranked them above Q3 (puzzles 81.8\% vs 76.0\%). In games they lost to it (Table~\ref{tab:shape}). The reason
+is that a $1024\!\rightarrow\!512\!\rightarrow\!256$ net evaluates about 6$\times$ slower in the engine (29k vs 179k
+nodes/s), so in a timed game it searches about two plies less. Fixed-depth benchmarks ignore latency; switching the
+harness to 0.3\,s/move restored the true game ranking. Keeping the incrementally updated first layer wide
+(Eq.~\ref{eq:acc}) and shrinking the dense hidden layers to 32 units each yielded $1024\!\rightarrow\!32\!\rightarrow\!32$
+(run5d), which runs at 146k nodes/s and beat Q3 by $+203$~Elo.
+Dropping mate-scored positions helped both times it was tried (run4b over run4a, run5d over its twin with mates).
+
+\begin{table}[t]
+\caption{Shape, speed and games against the 4M-position net Q3}
+\label{tab:shape}
+\centering
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}llrcr@{}}
+\toprule
+Net & Shape (data) & nodes/s & Score vs Q3 & Elo \\
+\midrule
+run4a & 1024-512-256 (40M) & 29k  & 15.5/60  & $-183$ \\
+run4b & 1024-512-256, no mates & 29k & 25/60 & $-58$ \\
+run4d & 256-128-64 (40M)   & 179k & 31/60    & $+12$ \\
+run5c & 256-128-64, 12 epochs & 179k & 80.5/120 & $+124$ \\
+run5d & 1024-32-32, no mates  & 146k & \textbf{91.5/120} & $\mathbf{+203}$ \\
+\bottomrule
+\end{tabular}
+\vspace{2pt}
+
+\footnotesize All nets trained on the quiet filter, 10+0.1, one thread. 95\% ranges are about $\pm$90 Elo for 60 games and
+$\pm$65 for 120. Speeds were measured with the engine of that time.
+\end{table}
+
+\textbf{Ternary versus full precision.} On 8M positions, ternary hidden layers came within 0.7--3.9\% of a full-precision
+twin on centipawn error and within 1--3 points on move matching. Making \emph{every} layer ternary cost 9--11\% at 2M
+positions, so the first layer stays in 16 bits. At 1024 width, the ternary kernel was 2.7$\times$ faster than the
+full-precision one, because it moves fewer bytes. A fully ternary 1024-32-32 net would pack to an estimated 714\,KB against 3,612\,KB. That
+size gain is not used in the shipped net and is left for larger-data training.
+
+\subsection{Self-play overstates search gains}
+\label{sec:selfplay}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/selfplay.pdf}
+\caption{The same changes measured two ways: SPRT against the engine without them (self-play), and games against
+Stockfish's \texttt{UCI\_Elo} levels. Bars are 95\% intervals. Six search changes: SPRT of five of them combined, and a
+900-game control gauntlet. SEE + singular: joint SPRT and the paired gauntlet. Continuation history: SPRT on the previous
+engine, paired gauntlet on the current one.}
+\label{fig:selfplay}
+\end{figure}
+
+Table~\ref{tab:sprt} lists the self-play SPRT of each search feature, measured on the engine of its time. A first
+batch of changes (futility pruning, time management, quiescence SEE, reverse futility, aspiration windows, then history
+penalties) passed their SPRTs, reverse futility only when added to the others (Table~\ref{tab:sprt}). Combined,
+five of them measured $+377.1\pm67.5$~Elo against the old search. A control gauntlet then ran both versions against Stockfish at four levels (900 games). Head to head the new search
+scored 86.5\% ($+323$). Against the outside opponents it gained $+20.3$ score points, about $+147$~Elo. The gain was
+large, but under half of the self-play figure (Fig.~\ref{fig:selfplay}).
+
+Smaller changes kept less still. SEE pruning plus singular extensions passed a joint SPRT at $+36.7\pm18.2$~Elo. An
+unpaired gauntlet against Stockfish could not separate the two versions ($+0.2$ points, SE $\approx$3.5); the paired
+gauntlet later measured $+3.13$ points, about $+23$~Elo. Continuation history
+passed its SPRT rerun at $+18.6\pm12.2$~Elo. In the paired gauntlet on the current engine it measured $-0.51\pm1.51$ points
+and was rejected. Self-play rewards whatever exploits the engine's own weaknesses: a change that beats the old version in
+the old version's blind spots need not beat anyone else. This finding made the paired external gauntlet the adoption
+test. Self-play SPRT remains a cheap filter.
+
+We also found that machine load biases external results in a way self-play does not reveal. Two gauntlets of nearly the same
+engine against the same Stockfish levels differed by 12--17 points; the main difference between them was nine games at once
+instead of six (one search change also differed). Each A/B test therefore runs
+candidate and control at the same time, so both see the same load, and only paired differences are compared.
+
+\begin{table}[t]
+\caption{Self-play SPRT of individual search features (filter stage)}
+\label{tab:sprt}
+\centering
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lrrl@{}}
+\toprule
+Feature (switched on) & Elo $\pm$95\% & Games & SPRT \\
+\midrule
+Time management (soft limit)   & $+116.6\pm34.9$ & 306  & pass \\
+Futility / late-move pruning   & $+108.5\pm33.9$ & 334  & pass \\
+Aspiration windows             & $+45.1\pm21.1$  & 760  & pass \\
+Quiescence SEE + delta         & $+42.3\pm20.0$  & 792  & pass \\
+History with penalties         & $+41.3\pm19.7$  & 794  & pass \\
+Reverse futility pruning       & $+30.9\pm20.9$  & 800  & cap$^{a}$ \\
+Singular extensions            & $+21.5\pm13.7$  & 1728 & pass \\
+SEE pruning of captures        & $+19.4\pm12.7$  & 1920 & pass \\
+Continuation history           & $+18.6\pm12.2$  & 1926 & pass$^{b}$ \\
+SEE capture ordering           & $+16.2\pm11.3$  & 2386 & pass$^{c}$ \\
+Internal iterative reduction   & $-1.3\pm20.4$   & 800  & cap \\
+Improving-flag pruning         & $-2.6\pm20.0$   & 800  & cap \\
+Static-eval correction history & $-2.6\pm20.3$   & 800  & cap \\
+\bottomrule
+\end{tabular}
+\vspace{2pt}
+
+\footnotesize $H_0{:}\,0$, $H_1{:}\,10$~Elo, $\alpha=\beta=0.05$, 10+0.1. ``cap'': game cap reached without a decision.
+$^{a}$Passed when added to the other four ($+109.3\pm32.3$). $^{b}$Rejected by the paired gauntlet. $^{c}$Kept off: it
+prunes sacrifices a separate test set relies on.
+\end{table}
+
+\subsection{Paired gauntlet results}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/forest.pdf}
+\caption{All paired A/B gauntlets against Stockfish UCI\_Elo 2500/2600/2700 (1,309--3,004 pairs each). Gold: adopted
+under the pre-declared rule. Score points convert to Elo at roughly 7 Elo per point near a 50\% score.}
+\label{fig:forest}
+\end{figure}
+
+Fig.~\ref{fig:forest} shows every change judged by the paired gauntlet. Two passed. SEE pruning with singular extensions
+gained $+3.13\pm1.53$ points (about $+23$~Elo). The \emph{s10} speed work gained $+13.20\pm1.56$ points (about $+92$~Elo).
+It consisted of lazy accumulator updates, a Finny cache, fused AVX2 accumulator and 4-row ternary kernels, and
+allocation-free search buffers. Together these raised throughput from 86--96k to 209--244k nodes/s under test load, and
+then to 438--444k nodes/s on an idle machine. The other five, three quiescence variants, continuation history and a
+combined candidate, were all within 1.5 points of zero and were not adopted. Rejected switches remain in the code, off by
+default, to be re-tested when the network changes. A heuristic that fails with a weak evaluation can pay off with a
+stronger one.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/s10_profile.pdf}
+\caption{The adopted speed-up (s10) against its control (s8), 1,500 paired games. (a) Score against each Stockfish
+level. (b) Decisive errors per 100 games, by cause. Mean search depth rose from 7.5 to 8.4 plies.}
+\label{fig:s10}
+\end{figure}
+
+\textbf{Error breakdown of the speed-up.} Fig.~\ref{fig:s10} shows gains across all failure modes: decisive errors dropped from
+30.3 to 21.9 per 100 games. Blind spots fell 28.5\% (14.4 to 10.3), too-shallow errors 27.0\% (11.5 to 8.4), and
+already-worse positions 41.0\% (3.9 to 2.3). Rook-ending errors fell from 2.4 to 1.0 per 1,000 moves. The score gain was
+larger at 2500 and 2600 ($+15.1$, $+15.2$ points) than at 2700 ($+9.3$). About one extra ply of search (7.5 to 8.4 on
+average) reduced every kind of error and gained more than any single search heuristic we tested.
+
+\subsection{Strength over time}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/progression.pdf}
+\caption{Estimated strength on Stockfish~19's \texttt{UCI\_Elo} scale at 10+0.1 after each major step. Ranges show the
+spread of estimates; each step was measured in a different test, so read the line as a trend.}
+\label{fig:progress}
+\end{figure}
+
+Fig.~\ref{fig:progress} summarizes the progression. The first Rust engine with a 1024-wide net scored 18.5/20 against
+\texttt{UCI\_Elo} 1320 and 3.5/20 against 1800, about 1610. The quiet-data net Q3 reached about 1980, run5d with the old
+search 2340--2400, and the six search changes 2500--2580. The final engine (s10 with run5d) scored 72.3/58.9/45.4\%
+against 2500/2600/2700 in its adoption test, which places it near 2650 on this scale. In later tests on the same machine it
+scored 48.7--51.6\% overall against the same three levels, so we report its strength as \textbf{about 2600}, with a range
+of 2590--2665.
+
+% =====================================================================================================================
+\section{Discussion and Limitations}
+
+\textbf{Interpreting \texttt{UCI\_Elo}.} \texttt{UCI\_Elo} is Stockfish's own strength limiter. Every move comes from Stockfish's
+full search and evaluation, but it sometimes chooses a weaker move on purpose. A 50\% score against a setting places
+Chesster near that setting on that scale at this time control. It is not a CCRL or FIDE rating. We also observed that the
+scale is compressed at 10+0.1: run5d's estimate jumped $+435$ over Q3 while the two scored $+203$ head to head. Rating
+Chesster on CCRL 40/15 against fixed-strength engines is the next step.
+
+\textbf{Measurement noise.} The 2590--2665 spread across runs of the same binary is larger than the standard error of any
+single run. Our best explanation is machine load, which we showed can move results by 12--17 points, but we have not
+isolated the cause. Paired tests are robust to it because both sides share the load; absolute strength figures are not.
+
+\textbf{Engine limits.} The engine is single-threaded, cannot be interrupted mid-search (no \texttt{stop} or pondering),
+and has no endgame tablebases. CPUs without AVX2, including Apple silicon, run the scalar path, which on x86 is about 6$\times$ slower (we did not
+measure ARM). They
+play the same moves at the same depth, but reach less depth in the same time. The policy head is trained but not yet used
+for move ordering.
+
+\textbf{Threats to validity.} Games used one machine, one opening book, and one opponent family; three fixed levels,
+colour-reversed openings, and error diagnostics reduce but cannot eliminate opponent-specific bias, and early tables
+(Tables~\ref{tab:ladder} and~\ref{tab:shape}) have wide intervals. Clustering standard errors by colour-reversed opening
+pair shifts $\widehat{\mathrm{SE}}$ by 0.89--1.04$\times$ ($\le$4\% on 1,500-pair runs), and the optional second look
+raises the two-look false-positive rate from 5\% to 7.9\% (1.87\,$\widehat{\mathrm{SE}}$ gives 5\%, and the rule now uses it); neither affects any
+verdict.
+
+\textbf{Workflow notes.} One developer built the engine on a laptop with free cloud GPUs. Every test went into an append-only log
+with its conditions and a pass rule written beforehand. Three problems surfaced only when game results disagreed with
+that record: a fixed-depth harness bias, a diverging Elo fit, and an invalid ablation. Corrections went into new entries,
+so each decision can still be traced.
+
+% =====================================================================================================================
+\section{Conclusion}
+
+Chesster pairs a $768\!\rightarrow\!1024\!\rightarrow\!32\!\rightarrow\!32$ ternary-hidden net, trained on 40M quiet
+positions, with a from-scratch Rust alpha-beta search, and reaches about 2600 on Stockfish~19's \texttt{UCI\_Elo} scale
+on one thread. One developer built it on a laptop budget.
+\begin{itemize}
+\item \textbf{Q1:} Yes, at about 2600 on this scale.
+\item \textbf{Q2:} The main levers were quiet-position filtering ($+227$~Elo at equal data), a wide first layer
+with narrow hidden layers trained on 10$\times$ the data without mate scores ($+203$~Elo over Q3), and a 2.5$\times$
+speed-up ($+92$~Elo). Beyond standard alpha-beta pruning, extra search heuristics added little.
+\item \textbf{Q3:} Validation loss, fixed-depth benchmarks and self-play SPRT each mis-ranked candidates at least once.
+Our paired external gauntlet with a pre-declared rule gave consistent decisions at about $\pm$1.5 points resolution.
+\end{itemize}
+
+Next steps include 1B-position cluster training, self-play data generation, multi-threading, tablebases, ARM SIMD kernels,
+and a CCRL rating. Code, tests and weights are at \url{https://github.com/JoshChomps/chesster-engine-public}.
+
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+
+\end{document}

@@ -13,5 +13,6 @@ Upload with the `hf` CLI (logged in with `hf auth login`):
 ```
 hf upload USER/chesster hf/model . --repo-type model
 hf upload USER/chesster nets/chesster-run5d.chnet chesster-run5d.chnet --repo-type model
+hf upload USER/chesster paper/main.pdf chesster-report.pdf --repo-type model
 hf upload USER/chesster-play hf/space . --repo-type space
 ```

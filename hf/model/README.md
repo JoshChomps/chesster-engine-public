@@ -21,8 +21,10 @@ setting.
 | `chesster-run5d.chnet` | the evaluation net (3.2 MB), the one built into the engine |
 | `chesster-1.0.0-windows-x86-64-v3.exe` | engine for Windows with AVX2, net built in |
 | `chesster-1.0.0-linux-x86-64` | engine for Linux, any 64-bit x86 CPU (uses AVX2 when present), net built in |
+| `chesster-report.pdf` | the technical report (6 pages): methods, results and how changes were tested |
 
-The source, builds for other systems and the training code are on [GitHub](https://github.com/JoshChomps/chesster-engine-public).
+The source, builds for other systems, the training code and the report's LaTeX source are on
+[GitHub](https://github.com/JoshChomps/chesster-engine-public).
 
 ## The net
 
@@ -49,7 +51,7 @@ colours reversed.
 | `UCI_Elo` 2700 | 45.4% | 500 |
 
 Later runs of the same engine scored 48.7–51.6% over the three settings together, so read the strength as about 2600 on this
-scale. It is not a CCRL or FIDE rating.
+scale. It is not a CCRL or FIDE rating. The [report](chesster-report.pdf) covers how each change was tested.
 
 ## Use
 
